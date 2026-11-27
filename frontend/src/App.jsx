@@ -57,6 +57,7 @@ function App() {
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [decryptedEmails, setDecryptedEmails] = useState({});
   const [decryptingMessageId, setDecryptingMessageId] = useState("");
+  const [deletingMessageUid, setDeletingMessageUid] = useState("");
 
   const handleCryptoTest = async () => {
     try {
@@ -127,10 +128,15 @@ function App() {
         throw new Error(profile.detail || "Failed to retrieve profile");
       }
 
+      const password = formData.get("password");
+
       setToken(result.access_token);
       setUser(profile);
+      setImapPassword(password);
       setActiveView("inbox");
       setMessage("");
+
+      await handleLoadInbox(password, result.access_token);
     } catch (error) {
       setMessage(error.message);
     }
@@ -831,13 +837,12 @@ function App() {
 
 
 
-  const handleLoadInbox = async () => {
-    const password = window.prompt(
-      "Enter your account password to access your email inbox:"
-    );
-
+  const handleLoadInbox = async (
+    password = imapPassword,
+    accessToken = token
+  ) => {
     if (!password) {
-      setInboxMessage("Inbox access cancelled.");
+      setInboxMessage("Please log in again to access your inbox.");
       return;
     }
 
@@ -851,7 +856,7 @@ function App() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${accessToken}`,
           },
           body: JSON.stringify({
             imap_password: password,
@@ -876,6 +881,53 @@ function App() {
       setInboxMessage(error.message);
     } finally {
       setLoadingInbox(false);
+    }
+  };
+
+
+  const handleDeleteEmail = async (email) => {
+    if (!window.confirm("Are you sure you want to delete this email?")) {
+      return;
+    }
+
+    try {
+      setDeletingMessageUid(email.uid);
+
+      const response = await fetch(
+        `http://localhost:8000/api/emails/inbox/${encodeURIComponent(email.uid)}`,
+        {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            imap_password: imapPassword,
+          }),
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.detail || "Failed to delete email.");
+      }
+
+      setInboxMessages((previous) =>
+        previous.filter((item) => item.uid !== email.uid)
+      );
+
+      setDecryptedEmails((previous) => {
+        const updated = { ...previous };
+        delete updated[email.message_id];
+        return updated;
+      });
+
+      setInboxMessage("Email deleted successfully.");
+    } catch (error) {
+      setInboxMessage(error.message);
+    } finally {
+      setDeletingMessageUid("");
     }
   };
 
@@ -933,6 +985,7 @@ function App() {
     setUser(null);
     setToken("");
     setPage("login");
+    setImapPassword("");
 
     // Clear private keys from application state
     setPrivateKey(null);
@@ -950,6 +1003,7 @@ function App() {
     setSending(false);
     setLoadingInbox(false);
     setDecryptingMessageId("");
+    setDeletingMessageUid("");
   };
 
   if (!user) {
@@ -1019,17 +1073,15 @@ function App() {
             <h1>Inbox</h1>
             <p>Your received encrypted emails.</p>
 
-            <button
-              onClick={handleLoadInbox}
-              disabled={loadingInbox}
-            >
-              {loadingInbox ? "Loading..." : "Refresh Inbox"}
+            <button type="button" onClick={() => handleLoadInbox()}>
+              Refresh Inbox
             </button>
 
             {inboxMessage && <p>{inboxMessage}</p>}
 
+            
             {inboxMessages.map((email, index) => (
-              <div className="email-item" key={email.message_id || index}>
+              <div className="email-item" key={email.uid || email.message_id || index}>
                 <p><strong>From:</strong> {email.sender}</p>
                 <p><strong>Date:</strong> {email.date || "Not available"}</p>
                 <p>
@@ -1049,7 +1101,6 @@ function App() {
                 ) : (
                   <div>
                     <h3>{decryptedEmails[email.message_id].subject}</h3>
-
                     <p>{decryptedEmails[email.message_id].body}</p>
 
                     {decryptedEmails[email.message_id].attachments?.length > 0 && (
@@ -1110,6 +1161,14 @@ function App() {
                     )}
                   </div>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => handleDeleteEmail(email)}
+                  disabled={deletingMessageUid === email.uid}
+                >
+                  {deletingMessageUid === email.uid ? "Deleting..." : "Delete"}
+                </button>
               </div>
             ))}
           </>
