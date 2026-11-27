@@ -5,14 +5,14 @@ from typing import Literal
 
 class UserRegistration(BaseModel):
     username: str = Field(min_length=3, max_length=50)
-    email: EmailStr
+    email: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=8, max_length=128)
 
 
 class UserRegistrationResponse(BaseModel):
     user_id: int
     username: str
-    email: EmailStr
+    email: str
     message: str
 
 class UserLogin(BaseModel):
@@ -45,3 +45,19 @@ class PrivateKeyBackupRequest(BaseModel):
     nonce: str = Field(min_length=1)
     kdf_algorithm: Literal["PBKDF2-HMAC-SHA-256"]
     kdf_iterations: int = Field(gt=0)
+
+class EncryptedEmailRequest(BaseModel):
+    recipient_email: str = Field(min_length=3, max_length=255)
+    recipient_key_id: int
+    crypto_config: Literal["RSA", "ML-KEM"]
+    encrypted_package: dict[str, str]
+    attachments: list[AttachmentMetadataRequest] = Field(default_factory=list)
+
+class EncryptedEmailResponse(BaseModel):
+    message: str
+    message_id: str
+
+class AttachmentMetadataRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(min_length=1, max_length=255)
+    file_size_bytes: int = Field(gt=0)

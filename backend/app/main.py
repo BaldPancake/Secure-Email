@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import Body
 
 from datetime import datetime, timedelta, timezone
 
@@ -18,14 +19,40 @@ from pwdlib import PasswordHash
 
 from app.database import engine
 from app.database import SessionLocal
-from app.models import User, UserPublicKey, PrivateKeyBackup
+from app.models import (
+    User,
+    UserPublicKey,
+    PrivateKeyBackup,
+    AttachmentMetadata,
+)
 from app.schemas import UserRegistration, UserRegistrationResponse
 from app.schemas import UserLogin, UserLoginResponse
 from app.schemas import PublicKeyRegistration, PublicKeyResponse
 from app.schemas import PrivateKeyBackupRequest
+from app.models import EmailRecord
+from app.schemas import EncryptedEmailRequest, EncryptedEmailResponse
+
+import imaplib
+import smtplib
+import json
+
+import ssl
+
+from email.message import EmailMessage
+from email.utils import make_msgid
+from email import message_from_bytes
+from email.policy import default
 
 password_hash = PasswordHash.recommended()
 security = HTTPBearer()
+
+SMTP_HOST = os.getenv("SMTP_HOST", "192.168.56.108")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "25"))
+SMTP_DOMAIN = "securemail.test"
+
+IMAP_HOST = os.getenv("IMAP_HOST", "192.168.56.108")
+IMAP_PORT = int(os.getenv("IMAP_PORT", "143"))
+IMAP_CERT = "certificates/mail-securemail.crt"
 
 def get_db():
     db = SessionLocal()
@@ -346,3 +373,383 @@ def save_private_key_backup(
         "message": "Encrypted private-key backup saved successfully.",
         "key_id": key_id,
     }
+
+
+@app.get("/api/keys/{key_id}/backup")
+def get_private_key_backup(
+    key_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    key = db.query(UserPublicKey).filter(
+        UserPublicKey.key_id == key_id,
+        UserPublicKey.user_id == current_user.user_id,
+    ).first()
+
+    if not key:
+        raise HTTPException(status_code=404, detail="Public key not found.")
+
+    backup = db.query(PrivateKeyBackup).filter(
+        PrivateKeyBackup.key_id == key_id
+    ).first()
+
+    if not backup:
+        raise HTTPException(status_code=404, detail="Private-key backup not found.")
+
+    return {
+        "key_id": key_id,
+        "encrypted_backup": backup.encrypted_backup,
+        "salt": backup.salt,
+        "nonce": backup.nonce,
+        "kdf_algorithm": backup.kdf_algorithm,
+        "kdf_iterations": backup.kdf_iterations,
+    }
+
+@app.post(
+    "/api/emails/send",
+    response_model=EncryptedEmailResponse
+)
+def send_email(
+    request: EncryptedEmailRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    # Find recipient
+    recipient = db.query(User).filter(
+        User.email == request.recipient_email
+    ).first()
+
+    if not recipient:
+        raise HTTPException(
+            status_code=404,
+            detail="Recipient account not found."
+        )
+
+    if recipient.account_status != "Active":
+        raise HTTPException(
+            status_code=400,
+            detail="Recipient account is inactive."
+        )
+
+    # Verify recipient's public key
+    recipient_key = db.query(UserPublicKey).filter(
+        UserPublicKey.key_id == request.recipient_key_id,
+        UserPublicKey.user_id == recipient.user_id,
+        UserPublicKey.key_status == "Active",
+        UserPublicKey.crypto_config == request.crypto_config,
+    ).first()
+
+    if not recipient_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Recipient public key is invalid or inactive."
+        )
+
+    # Check encrypted package fields
+    if request.crypto_config == "RSA":
+        required_fields = {
+            "crypto_config",
+            "wrapped_key",
+            "nonce",
+            "ciphertext",
+        }
+    else:
+        required_fields = {
+            "crypto_config",
+            "encapsulated_key",
+            "hkdf_salt",
+            "nonce",
+            "ciphertext",
+        }
+
+    if not required_fields.issubset(request.encrypted_package.keys()):
+        raise HTTPException(
+            status_code=400,
+            detail="Encrypted package is incomplete."
+        )
+
+    if request.encrypted_package["crypto_config"] != request.crypto_config:
+        raise HTTPException(
+            status_code=400,
+            detail="Encryption configuration mismatch."
+        )
+
+    # Validate attachment metadata
+    allowed_types = {
+        ".pdf": "application/pdf",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }
+
+    total_attachment_size = 0
+
+    for attachment in request.attachments:
+        extension = os.path.splitext(attachment.filename)[1].lower()
+
+        if extension not in allowed_types:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported attachment type: {extension}"
+            )
+
+        if attachment.mime_type != allowed_types[extension]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid MIME type for {attachment.filename}."
+            )
+
+        total_attachment_size += attachment.file_size_bytes
+
+    if total_attachment_size > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=400,
+            detail="Total attachment size cannot exceed 10 MB."
+        )
+
+    # Create encrypted email message
+    message_id = make_msgid(domain=SMTP_DOMAIN)
+
+    email_message = EmailMessage()
+    email_message["From"] = current_user.email
+    email_message["To"] = recipient.email
+    email_message["Subject"] = "Encrypted Secure Email"
+    email_message["Message-ID"] = message_id
+
+    # Only the encrypted package is included in the email
+    email_message.set_content(
+        json.dumps(request.encrypted_package)
+    )
+
+    try:
+        with smtplib.SMTP(
+            SMTP_HOST,
+            SMTP_PORT,
+            timeout=15
+        ) as smtp:
+            refused = smtp.send_message(
+                email_message,
+                from_addr=current_user.email,
+                to_addrs=[recipient.email],
+            )
+
+            if refused:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Mail server rejected the recipient."
+                )
+
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"SMTP delivery failed: {str(error)}"
+        )
+
+    # Save email and attachment metadata in MySQL
+    email_record = EmailRecord(
+        sender_id=current_user.user_id,
+        recipient_id=recipient.user_id,
+        recipient_key_id=recipient_key.key_id,
+        crypto_config=request.crypto_config,
+        mail_message_id=message_id,
+    )
+
+    try:
+        db.add(email_record)
+        db.flush()
+
+        for attachment in request.attachments:
+            db.add(
+                AttachmentMetadata(
+                    email_id=email_record.email_id,
+                    filename=os.path.basename(attachment.filename),
+                    mime_type=attachment.mime_type,
+                    file_size_bytes=attachment.file_size_bytes,
+                )
+            )
+
+        db.commit()
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Email was sent, but saving its metadata failed."
+        )
+
+    return {
+        "message": "Encrypted email sent successfully.",
+        "message_id": message_id,
+    }
+
+
+
+@app.post("/api/emails/inbox")
+def get_inbox(
+    imap_password: str = Body(..., embed=True),
+    current_user: User = Depends(get_current_user),
+):
+    if not imap_password:
+        raise HTTPException(
+            status_code=400,
+            detail="IMAP password is required."
+        )
+
+    context = ssl.create_default_context(cafile=IMAP_CERT)
+
+    try:
+        with imaplib.IMAP4(IMAP_HOST, IMAP_PORT, timeout=30) as mail:
+            mail.starttls(ssl_context=context)
+            mail.login(current_user.email, imap_password)
+
+            status_code, _ = mail.select("INBOX", readonly=True)
+
+            if status_code != "OK":
+                raise HTTPException(status_code=500, detail="Could not open inbox.")
+
+            status_code, data = mail.search(None, "ALL")
+
+            if status_code != "OK":
+                raise HTTPException(status_code=500, detail="Could not retrieve inbox.")
+
+            message_ids = data[0].split()
+            latest_ids = message_ids[-50:]
+            messages = []
+
+            if latest_ids:
+                # Fetch all selected emails in one IMAP request
+                status_code, fetched = mail.fetch(
+                    b",".join(latest_ids),
+                    "(UID BODY.PEEK[])"
+                )
+
+                if status_code != "OK":
+                    raise HTTPException(
+                        status_code=500,
+                        detail="Could not fetch inbox messages."
+                    )
+
+                fetched_messages = []
+
+                for item in fetched:
+                    if not isinstance(item, tuple):
+                        continue
+
+                    import re
+
+                    uid_match = re.search(rb"\bUID\s+(\d+)", item[0])
+
+                    if not uid_match:
+                        continue
+
+                    uid = uid_match.group(1).decode()
+
+                    parsed = message_from_bytes(
+                        item[1],
+                        policy=default
+                    )
+
+                    body_part = parsed.get_body(
+                        preferencelist=("plain",)
+                    )
+
+                    if not body_part:
+                        continue
+
+                    try:
+                        encrypted_package = json.loads(body_part.get_content())
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+
+                    fetched_messages.append({
+                        "uid": uid,
+                        "message_id": parsed.get("Message-ID"),
+                        "sender": parsed.get("From"),
+                        "date": parsed.get("Date"),
+                        "encrypted_package": encrypted_package,
+                    })
+
+                messages = list(reversed(fetched_messages))
+
+            return {
+                "messages": messages,
+                "count": len(messages),
+            }
+
+    except imaplib.IMAP4.error:
+        raise HTTPException(
+            status_code=401,
+            detail="IMAP authentication failed. Check your password."
+        )
+    except ssl.SSLError:
+        raise HTTPException(
+            status_code=502,
+            detail="IMAP TLS verification failed."
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to the mail server."
+        )
+
+
+@app.delete("/api/emails/inbox/{uid}")
+def delete_inbox_email(
+    uid: str,
+    imap_password: str = Body(..., embed=True),
+    current_user: User = Depends(get_current_user),
+):
+    if not uid.isdigit():
+        raise HTTPException(status_code=400, detail="Invalid email identifier.")
+
+    if not imap_password:
+        raise HTTPException(status_code=400, detail="IMAP password is required.")
+
+    context = ssl.create_default_context(cafile=IMAP_CERT)
+
+    try:
+        with imaplib.IMAP4(IMAP_HOST, IMAP_PORT, timeout=15) as mail:
+            mail.starttls(ssl_context=context)
+            mail.login(current_user.email, imap_password)
+
+            status_code, _ = mail.select("INBOX")
+
+            if status_code != "OK":
+                raise HTTPException(status_code=500, detail="Could not open inbox.")
+
+            status_code, _ = mail.uid(
+                "STORE",
+                uid,
+                "+FLAGS",
+                r"(\Deleted)"
+            )
+
+            if status_code != "OK":
+                raise HTTPException(status_code=404, detail="Email could not be deleted.")
+
+            mail.expunge()
+
+            return {"message": "Email deleted successfully."}
+
+    except imaplib.IMAP4.error:
+        raise HTTPException(
+            status_code=401,
+            detail="IMAP authentication failed. Check your password."
+        )
+    except ssl.SSLError:
+        raise HTTPException(
+            status_code=502,
+            detail="IMAP TLS verification failed."
+        )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to the mail server."
+        )

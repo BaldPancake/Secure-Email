@@ -1,80 +1,373 @@
 
+/* ==============================
+   Global
+================================ */
+
 * {
   box-sizing: border-box;
 }
 
 body {
   margin: 0;
-  font-family: Arial, sans-serif;
-  background: #f1f5f9;
+  font-family: "Segoe UI", Arial, sans-serif;
+  background: #f7f6f2;
+  color: #383c38;
+  font-size: 14px;
 }
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
+button {
+  padding: 11px 16px;
+  border: 1px solid #cbd8ce;
+  border-radius: 9px;
+  background: #6f8b78;
+  color: white;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+button:hover {
+  background: #5e7866;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ==============================
+   Login / Register
+================================ */
 
 .auth-container {
   min-height: 100vh;
   display: flex;
   justify-content: center;
   align-items: center;
-  padding: 20px;
+  padding: 24px;
+  background: #f7f6f2;
 }
 
 .auth-card {
   width: 100%;
   max-width: 420px;
-  background: white;
-  padding: 35px;
-  border-radius: 12px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  background: #fffefa;
+  padding: 38px;
+  border: 1px solid #e9e6de;
+  border-radius: 18px;
+  box-shadow: 0 8px 30px rgba(65, 73, 62, 0.06);
   text-align: center;
 }
 
 .auth-card h1 {
-  color: #1e3a8a;
+  color: #526b59;
+  font-size: 28px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  letter-spacing: -0.5px;
 }
 
 .auth-card p {
-  color: #64748b;
-  font-size: 14px;
+  color: #89877f;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .auth-tabs {
   display: flex;
-  gap: 10px;
-  margin: 25px 0;
+  gap: 8px;
+  margin: 26px 0;
+  padding: 5px;
+  background: #f1f0e9;
+  border-radius: 10px;
 }
 
 .auth-tabs button {
   flex: 1;
-  background: #e2e8f0;
-  color: #1e293b;
+  background: transparent;
+  color: #77776f;
+  border: none;
+  border-radius: 7px;
 }
 
-form {
+.auth-tabs button:hover {
+  background: #e5e9df;
+  color: #526b59;
+}
+
+.auth-card form h2 {
+  color: #454b44;
+  font-size: 19px;
+  font-weight: 600;
+  margin: 0 0 5px;
+}
+
+/* ==============================
+   Inputs
+================================ */
+
+input,
+textarea,
+select {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid #e2e1d9;
+  border-radius: 9px;
+  background: #fffefa;
+  color: #383c38;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+  border-color: #91aa96;
+  box-shadow: 0 0 0 3px rgba(111, 139, 120, 0.10);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #aaa99f;
+}
+
+input[type="file"] {
+  padding: 10px;
+  background: #f9f8f3;
+}
+
+textarea {
+  min-height: 150px;
+  resize: vertical;
+  line-height: 1.6;
+}
+
+/* ==============================
+   Main Mail Layout
+================================ */
+
+.mail-layout {
+  min-height: 100vh;
+  display: flex;
+  background: #f7f6f2;
+}
+
+.mail-sidebar {
+  width: 245px;
+  min-width: 245px;
+  padding: 27px 18px;
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 9px;
+  background: #eeefe8;
+  border-right: 1px solid #e1e2d9;
 }
 
-form h2 {
-  color: #1e293b;
+.mail-sidebar h2 {
+  color: #526b59;
+  font-size: 21px;
+  font-weight: 600;
+  margin: 0 0 25px;
+  padding: 0 8px;
 }
 
-input {
-  padding: 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  font-size: 14px;
+.mail-sidebar > button {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: #666b62;
+  border: 1px solid transparent;
+  padding: 11px 12px;
 }
 
-button {
-  padding: 12px;
-  border: none;
-  border-radius: 6px;
-  background: #1e40af;
-  color: white;
-  font-size: 14px;
-  cursor: pointer;
+.mail-sidebar > button:hover {
+  background: #e3e8df;
+  color: #526b59;
+  border-color: #d9e1d7;
 }
 
-button:hover {
-  opacity: 0.9;
+.sidebar-user {
+  margin-top: auto;
+  padding: 16px 8px 0;
+  border-top: 1px solid #dcded5;
+}
+
+.sidebar-user p {
+  color: #62675f;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.sidebar-user button {
+  width: 100%;
+  background: #e8e2dc;
+  color: #806b60;
+  border: 1px solid #e1d8d0;
+}
+
+.sidebar-user button:hover {
+  background: #ded4cb;
+}
+
+/* ==============================
+   Main Content
+================================ */
+
+.mail-main {
+  flex: 1;
+  min-width: 0;
+  padding: 42px;
+}
+
+.mail-main h1 {
+  color: #414a42;
+  font-size: 25px;
+  font-weight: 600;
+  margin: 0 0 9px;
+}
+
+.mail-main > p {
+  color: #88887f;
+  line-height: 1.6;
+}
+
+.mail-main > button {
+  margin: 14px 0 20px;
+}
+
+/* ==============================
+   Compose Email
+================================ */
+
+.compose-form {
+  width: 100%;
+  max-width: 760px;
+  margin-top: 25px;
+  padding: 28px;
+  background: #fffefa;
+  border: 1px solid #e9e6de;
+  border-radius: 14px;
+  box-shadow: 0 4px 18px rgba(65, 73, 62, 0.035);
+  gap: 17px;
+}
+
+.compose-form label {
+  color: #666d63;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: -9px;
+}
+
+.compose-form button {
+  align-self: flex-start;
+  min-width: 110px;
+}
+
+/* ==============================
+   Inbox Emails
+================================ */
+
+.email-item {
+  max-width: 850px;
+  margin-top: 14px;
+  padding: 20px 22px;
+  background: #fffefa;
+  border: 1px solid #e9e6de;
+  border-radius: 12px;
+}
+
+.email-item p {
+  color: #777970;
+  line-height: 1.6;
+}
+
+.email-item h3 {
+  color: #414a42;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.email-item h4 {
+  color: #697568;
+  font-size: 13px;
+}
+
+.email-item button {
+  margin-top: 8px;
+}
+
+.email-attachments {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid #eceae3;
+}
+
+.email-attachments img {
+  border-radius: 8px;
+}
+
+/* ==============================
+   General Messages
+================================ */
+
+.empty-state {
+  color: #aaa99f;
+  font-size: 13px;
+  padding: 20px 0;
+}
+
+/* ==============================
+   Responsive
+================================ */
+
+@media (max-width: 700px) {
+  .mail-layout {
+    flex-direction: column;
+  }
+
+  .mail-sidebar {
+    width: 100%;
+    min-width: 0;
+    padding: 18px;
+  }
+
+  .mail-main {
+    padding: 22px 16px;
+  }
+
+  .compose-form {
+    padding: 20px;
+  }
+
+  .auth-card {
+    padding: 28px 22px;
+  }
+}
+
+.mail-layout > p {
+  position: fixed;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+
+  width: fit-content;
+  max-width: calc(100% - 40px);
+  padding: 12px 20px;
+
+  background: #e8efe7;
+  color: #526b59;
+  border: 1px solid #d3dfd2;
+  border-radius: 10px;
+
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+  text-align: center;
 }
