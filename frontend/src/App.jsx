@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import "./App.css";
 import {
   testCryptoFunctions,
@@ -7,6 +7,8 @@ import {
   encryptMLKEM,
   decryptRSA,
   decryptMLKEM,
+  generateRSAKeyPairMeasured,
+  generateMLKEMKeyPairMeasured,
 } from "./crypto";
 
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
@@ -51,6 +53,8 @@ function App() {
   const [keyMessage, setKeyMessage] = useState("");
   const [privateKey, setPrivateKey] = useState(null);
   const [mlkemPrivateKey, setMlkemPrivateKey] = useState(null);
+  const [rsaPrivateKeys, setRsaPrivateKeys] = useState({});
+  const [mlkemPrivateKeys, setMlkemPrivateKeys] = useState({});
   const [sending, setSending] = useState(false);
   const [inboxMessages, setInboxMessages] = useState([]);
   const [inboxMessage, setInboxMessage] = useState("");
@@ -58,6 +62,142 @@ function App() {
   const [decryptedEmails, setDecryptedEmails] = useState({});
   const [decryptingMessageId, setDecryptingMessageId] = useState("");
   const [deletingMessageUid, setDeletingMessageUid] = useState("");
+  const [evaluationResults, setEvaluationResults] = useState([]);
+  const [evaluationProgress, setEvaluationProgress] = useState("");
+  const [runningEvaluation, setRunningEvaluation] = useState(false);
+  const [restoringSession, setRestoringSession] = useState(true);
+  const [sentEmails, setSentEmails] = useState([]);
+  const [sentMessage, setSentMessage] = useState("");
+
+  useEffect(() => {
+    const savedToken = sessionStorage.getItem("secureEmailToken");
+
+    if (!savedToken) {
+      setRestoringSession(false);
+      return;
+    }
+
+    const restoreSession = async () => {
+      try {
+        const response = await fetch("http://localhost:8000/api/me", {
+          headers: {
+            Authorization: `Bearer ${savedToken}`,
+          },
+        });
+
+        const profile = await response.json();
+
+        if (!response.ok) {
+          throw new Error("Session expired.");
+        }
+
+        setToken(savedToken);
+        setUser(profile);
+        setActiveView("inbox");
+      } catch (error) {
+        sessionStorage.removeItem("secureEmailToken");
+        setToken("");
+        setUser(null);
+      } finally {
+        setRestoringSession(false);
+      }
+    };
+
+    restoreSession();
+  }, []);
+
+  const recoverPrivateKeyById = async (
+    cryptoConfig,
+    keyId,
+    password
+  ) => {
+    const backupResponse = await fetch(
+      `http://localhost:8000/api/keys/${keyId}/backup`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const backup = await backupResponse.json();
+
+    if (!backupResponse.ok) {
+      throw new Error(
+        backup.detail || "Could not retrieve private-key backup."
+      );
+    }
+
+    if (backup.kdf_algorithm !== "PBKDF2-HMAC-SHA-256") {
+      throw new Error("Unsupported key derivation algorithm.");
+    }
+
+    const fromBase64 = (value) =>
+      Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+
+    const encryptedData = fromBase64(backup.encrypted_backup);
+    const salt = fromBase64(backup.salt);
+    const nonce = fromBase64(backup.nonce);
+
+    const passwordKey = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt,
+        iterations: backup.kdf_iterations,
+        hash: "SHA-256",
+      },
+      passwordKey,
+      {
+        name: "AES-GCM",
+        length: 256,
+      },
+      false,
+      ["decrypt"]
+    );
+
+    const privateKeyData = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: nonce,
+        tagLength: 128,
+      },
+      aesKey,
+      encryptedData
+    );
+
+    if (cryptoConfig === "RSA") {
+      return await crypto.subtle.importKey(
+        "pkcs8",
+        privateKeyData,
+        {
+          name: "RSA-OAEP",
+          hash: "SHA-256",
+        },
+        true,
+        ["decrypt"]
+      );
+    }
+
+    if (cryptoConfig === "ML-KEM") {
+      return await crypto.subtle.importKey(
+        "raw-seed",
+        privateKeyData,
+        "ML-KEM-768",
+        true,
+        ["decapsulateBits"]
+      );
+    }
+
+    throw new Error("Unsupported encryption method.");
+  };
 
   const handleCryptoTest = async () => {
     try {
@@ -70,6 +210,359 @@ function App() {
       setKeyMessage("Test failed: " + error.message);
     }
   };
+
+  
+  async function handleRunEvaluation() {
+    if (runningEvaluation) return;
+
+    setRunningEvaluation(true);
+    setEvaluationResults([]);
+    setEvaluationProgress("Preparing evaluation...");
+
+    let memoryInterval = null;
+
+    try {
+      const payloadSizes = [
+        { label: "Text Only", size: 0 },
+        { label: "1 MB", size: 1024 * 1024 },
+        { label: "5 MB", size: 5 * 1024 * 1024 },
+        { label: "10 MB", size: 10 * 1024 * 1024 },
+      ];
+
+      const configurations = ["RSA", "ML-KEM"];
+      const warmupRuns = 3;
+      const measuredRuns = 10;
+      const totalTests = configurations.length * payloadSizes.length *
+        (warmupRuns + measuredRuns);
+
+      let completedTests = 0;
+
+      // Get current JavaScript heap usage in MB
+      function getMemoryUsageMB() {
+        if (performance.memory) {
+          return performance.memory.usedJSHeapSize / (1024 * 1024);
+        }
+
+        return null;
+      }
+
+      // Convert binary data to Base64
+      function convertToBase64(bytes) {
+        let binary = "";
+        const chunkSize = 8192;
+
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          const chunk = bytes.subarray(i, i + chunkSize);
+          binary += String.fromCharCode(...chunk);
+        }
+
+        return btoa(binary);
+      }
+
+      // Generate test attachment data
+      function generatePayload(size) {
+        if (size === 0) {
+          return JSON.stringify({
+            subject: "Performance Test",
+            body: "This is a text-only performance evaluation email.",
+            attachments: [],
+          });
+        }
+
+        const bytes = new Uint8Array(size);
+
+        // Fill in chunks because getRandomValues has a size limit
+        for (let i = 0; i < size; i += 65536) {
+          crypto.getRandomValues(
+            bytes.subarray(i, Math.min(i + 65536, size))
+          );
+        }
+
+        const attachment = convertToBase64(bytes);
+
+        return JSON.stringify({
+          subject: "Performance Test",
+          body: "This is a performance evaluation email.",
+          attachments: [
+            {
+              filename: `test-${size}.bin`,
+              content: attachment,
+            },
+          ],
+        });
+      }
+
+      for (const config of configurations) {
+        for (const payload of payloadSizes) {
+          const plaintext = generatePayload(payload.size);
+
+          for (
+            let run = 1;
+            run <= warmupRuns + measuredRuns;
+            run++
+          ) {
+            setEvaluationProgress(
+              `${config} | ${payload.label} | Run ${run} of ${
+                warmupRuns + measuredRuns
+              } | ${completedTests + 1} of ${totalTests}`
+            );
+
+            let keyPair;
+            let publicKeyBase64;
+            let keyGenerationMs;
+            let peakMemoryMB = getMemoryUsageMB();
+
+            // Sample JavaScript heap usage every 10 milliseconds
+            memoryInterval = setInterval(() => {
+              const currentMemoryMB = getMemoryUsageMB();
+
+              if (currentMemoryMB !== null) {
+                peakMemoryMB = peakMemoryMB === null
+                  ? currentMemoryMB
+                  : Math.max(peakMemoryMB, currentMemoryMB);
+              }
+            }, 10);
+
+            const processingStartTime = performance.now();
+
+            // Generate asymmetric key pair
+            if (config === "RSA") {
+              const generated = await generateRSAKeyPairMeasured();
+              keyPair = generated.keyPair;
+              keyGenerationMs = generated.keyGenerationMs;
+
+              const publicKeyBuffer = await crypto.subtle.exportKey(
+                "spki",
+                keyPair.publicKey
+              );
+
+              publicKeyBase64 = convertToBase64(
+                new Uint8Array(publicKeyBuffer)
+              );
+            } else {
+              const generated = await generateMLKEMKeyPairMeasured();
+              keyPair = generated.keyPair;
+              keyGenerationMs = generated.keyGenerationMs;
+
+              const publicKeyBuffer = await crypto.subtle.exportKey(
+                "raw-public",
+                keyPair.publicKey
+              );
+
+              publicKeyBase64 = convertToBase64(
+                new Uint8Array(publicKeyBuffer)
+              );
+            }
+
+            const encryptionMetrics = {};
+            const decryptionMetrics = {};
+
+            const encryptionCallback = (data) => {
+              Object.assign(encryptionMetrics, data);
+            };
+
+            const decryptionCallback = (data) => {
+              Object.assign(decryptionMetrics, data);
+            };
+
+            // Encrypt test message
+            let encryptedPackage;
+
+            if (config === "RSA") {
+              encryptedPackage = await encryptRSA(
+                publicKeyBase64,
+                plaintext,
+                encryptionCallback
+              );
+            } else {
+              encryptedPackage = await encryptMLKEM(
+                publicKeyBase64,
+                plaintext,
+                encryptionCallback
+              );
+            }
+
+            // Measure encrypted package size
+            const encryptedSizeBytes = new Blob([
+              JSON.stringify(encryptedPackage),
+            ]).size;
+
+            // Decrypt test message
+            let decryptedText;
+
+            if (config === "RSA") {
+              decryptedText = await decryptRSA(
+                keyPair.privateKey,
+                encryptedPackage,
+                decryptionCallback
+              );
+            } else {
+              decryptedText = await decryptMLKEM(
+                keyPair.privateKey,
+                encryptedPackage,
+                decryptionCallback
+              );
+            }
+
+            // Verify the decrypted content
+            if (decryptedText !== plaintext) {
+              throw new Error(
+                `${config} decryption verification failed.`
+              );
+            }
+
+            const processingTimeMs =
+              performance.now() - processingStartTime;
+
+            // Stop sampling after this run
+            if (memoryInterval) {
+              clearInterval(memoryInterval);
+              memoryInterval = null;
+            }
+
+            // Allow the interface to update, then take one final sample
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            const currentMemoryMB = getMemoryUsageMB();
+
+            if (currentMemoryMB !== null) {
+              peakMemoryMB = peakMemoryMB === null
+                ? currentMemoryMB
+                : Math.max(peakMemoryMB, currentMemoryMB);
+            }
+
+            completedTests++;
+
+            // Exclude warm-up runs from recorded results
+            if (run > warmupRuns) {
+              const result = {
+                configuration: config,
+                payload: payload.label,
+                run: run - warmupRuns,
+                key_generation_ms: keyGenerationMs,
+                approx_peak_memory_mb: peakMemoryMB,
+                processing_time_ms: processingTimeMs,
+                ...encryptionMetrics,
+                ...decryptionMetrics,
+                total_crypto_processing_ms:
+                  (encryptionMetrics.total_encryption_ms || 0) +
+                  (decryptionMetrics.total_decryption_ms || 0),
+                encrypted_size_bytes: encryptedSizeBytes,
+              };
+
+              setEvaluationResults((previous) => [
+                ...previous,
+                result,
+              ]);
+            }
+          }
+        }
+      }
+
+      setEvaluationProgress(
+        "Evaluation completed successfully. 80 measured runs recorded."
+      );
+    } catch (error) {
+      console.error("Performance evaluation failed:", error);
+
+      setEvaluationProgress(
+        `Evaluation failed: ${error.message}`
+      );
+    } finally {
+      if (memoryInterval) {
+        clearInterval(memoryInterval);
+        memoryInterval = null;
+      }
+
+      setRunningEvaluation(false);
+    }
+  }
+
+
+  const evaluationSummary = ["RSA", "ML-KEM"].flatMap((config) => {
+    return ["Text Only", "1 MB", "5 MB", "10 MB"].map((payload) => {
+      const results = evaluationResults.filter(
+        (item) =>
+          item.configuration === config &&
+          item.payload === payload
+      );
+
+      const calculateStats = (values) => {
+        if (values.length === 0) {
+          return { mean: 0, median: 0, stdDev: 0 };
+        }
+
+        const sorted = [...values].sort((a, b) => a - b);
+
+        const mean =
+          values.reduce((sum, value) => sum + value, 0) /
+          values.length;
+
+        const median =
+          sorted.length % 2 === 0
+            ? (sorted[sorted.length / 2 - 1] +
+                sorted[sorted.length / 2]) / 2
+            : sorted[Math.floor(sorted.length / 2)];
+
+        const variance =
+          values.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
+          (values.length > 1 ? values.length - 1 : 1);
+
+        return {
+          mean,
+          median,
+          stdDev: Math.sqrt(variance),
+        };
+      };
+
+      return {
+        configuration: config,
+        payload,
+        count: results.length,
+
+        encryption: calculateStats(
+          results.map((item) => item.total_encryption_ms)
+        ),
+        decryption: calculateStats(
+          results.map((item) => item.total_decryption_ms)
+        ),
+        total: calculateStats(
+          results.map((item) => item.total_crypto_processing_ms)
+        ),
+        keyGeneration: calculateStats(
+          results.map((item) => item.key_generation_ms)
+        ),
+        memory: calculateStats(
+          results
+            .map((item) => item.approx_peak_memory_mb)
+            .filter((value) => value !== null && value !== undefined)
+        ),
+        processingTime: calculateStats(
+          results.map((item) => item.processing_time_ms)
+        ),
+
+        keyWrapping: calculateStats(
+          results.map((item) => item.key_wrapping_ms ?? 0)
+        ),
+        keyEncapsulation: calculateStats(
+          results.map((item) => item.key_encapsulation_ms ?? 0)
+        ),
+        keyRecovery: calculateStats(
+          results.map((item) => item.key_recovery_ms ?? 0)
+        ),
+        keyDecapsulation: calculateStats(
+          results.map((item) => item.key_decapsulation_ms ?? 0)
+        ),
+        encryptionKeyDerivation: calculateStats(
+          results.map((item) => item.encryption_key_derivation_ms ?? 0)
+        ),
+        decryptionKeyDerivation: calculateStats(
+          results.map((item) => item.decryption_key_derivation_ms ?? 0)
+        ),
+      };
+    });
+  });
+
 
   const handleRegister = async (event) => {
     event.preventDefault();
@@ -129,6 +622,8 @@ function App() {
       }
 
       const password = formData.get("password");
+
+      sessionStorage.setItem("secureEmailToken", result.access_token);
 
       setToken(result.access_token);
       setUser(profile);
@@ -279,6 +774,11 @@ function App() {
         );
       }
 
+      setRsaPrivateKeys((previous) => ({
+        ...previous,
+        [keyResult.key_id]: keyPair.privateKey,
+      }));
+
       setKeyMessage(
         "RSA key generated, registered, and encrypted backup saved successfully."
       );
@@ -406,7 +906,14 @@ function App() {
       );
 
       setPrivateKey(restoredPrivateKey);
+
+      setRsaPrivateKeys((previous) => ({
+        ...previous,
+        [selectedKey.key_id]: restoredPrivateKey,
+      }));
+
       setKeyMessage("RSA private key recovered successfully.");
+
     } catch (error) {
       if (error.name === "OperationError") {
         setKeyMessage("Recovery failed. Incorrect password or corrupted backup.");
@@ -548,6 +1055,11 @@ function App() {
 
       setMlkemPrivateKey(keyPair.privateKey);
 
+      setMlkemPrivateKeys((previous) => ({
+        ...previous,
+        [keyResult.key_id]: keyPair.privateKey,
+      }));
+
       setKeyMessage(
         "ML-KEM-768 key generated, registered, and encrypted backup saved successfully."
       );
@@ -674,7 +1186,13 @@ function App() {
 
       setMlkemPrivateKey(restoredPrivateKey);
 
+      setMlkemPrivateKeys((previous) => ({
+        ...previous,
+        [selectedKey.key_id]: restoredPrivateKey,
+      }));
+
       setKeyMessage("ML-KEM-768 private key recovered successfully.");
+
     } catch (error) {
       if (error.name === "OperationError") {
         setKeyMessage(
@@ -842,8 +1360,17 @@ function App() {
     accessToken = token
   ) => {
     if (!password) {
-      setInboxMessage("Please log in again to access your inbox.");
-      return;
+      const enteredPassword = window.prompt(
+        "Enter your account password to access your inbox:"
+      );
+
+      if (!enteredPassword) {
+        setInboxMessage("Inbox access cancelled.");
+        return;
+      }
+
+      password = enteredPassword;
+      setImapPassword(enteredPassword);
     }
 
     try {
@@ -881,6 +1408,30 @@ function App() {
       setInboxMessage(error.message);
     } finally {
       setLoadingInbox(false);
+    }
+  };
+
+
+  const handleLoadSent = async () => {
+    try {
+      setSentMessage("Loading sent emails...");
+
+      const response = await fetch("http://localhost:8000/api/emails/sent", {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.detail || "Failed to load sent emails.");
+      }
+
+      setSentEmails(result);
+      setSentMessage("");
+    } catch (error) {
+      setSentMessage(error.message);
     }
   };
 
@@ -936,35 +1487,92 @@ function App() {
     try {
       const cryptoConfig = email.encrypted_package.crypto_config;
       const messageId = email.message_id;
+      const keyId = email.recipient_key_id;
 
       setDecryptingMessageId(messageId);
+
+      if (!keyId) {
+        throw new Error(
+          "This email does not contain a recipient key ID."
+        );
+      }
+
+      let selectedPrivateKey;
+
+      if (cryptoConfig === "RSA") {
+        selectedPrivateKey = rsaPrivateKeys[keyId];
+
+        if (!selectedPrivateKey) {
+          const password = window.prompt(
+            "Enter your account password to recover the RSA private key for this email:"
+          );
+
+          if (!password) {
+            throw new Error("Private-key recovery cancelled.");
+          }
+
+          setInboxMessage("Recovering the required RSA private key...");
+
+          selectedPrivateKey = await recoverPrivateKeyById(
+            "RSA",
+            keyId,
+            password
+          );
+
+          setRsaPrivateKeys((previous) => ({
+            ...previous,
+            [keyId]: selectedPrivateKey,
+          }));
+
+          setPrivateKey(selectedPrivateKey);
+        }
+
+      } else if (cryptoConfig === "ML-KEM") {
+        selectedPrivateKey = mlkemPrivateKeys[keyId];
+
+        if (!selectedPrivateKey) {
+          const password = window.prompt(
+            "Enter your account password to recover the ML-KEM private key for this email:"
+          );
+
+          if (!password) {
+            throw new Error("Private-key recovery cancelled.");
+          }
+
+          setInboxMessage("Recovering the required ML-KEM private key...");
+
+          selectedPrivateKey = await recoverPrivateKeyById(
+            "ML-KEM",
+            keyId,
+            password
+          );
+
+          setMlkemPrivateKeys((previous) => ({
+            ...previous,
+            [keyId]: selectedPrivateKey,
+          }));
+
+          setMlkemPrivateKey(selectedPrivateKey);
+        }
+
+      } else {
+        throw new Error("Unsupported encryption method.");
+      }
+
+      setInboxMessage("Decrypting email...");
 
       let plaintext;
 
       if (cryptoConfig === "RSA") {
-        if (!privateKey) {
-          throw new Error(
-            "RSA private key is unavailable. Please recover your RSA key first."
-          );
-        }
-
         plaintext = await decryptRSA(
-          privateKey,
-          email.encrypted_package
-        );
-      } else if (cryptoConfig === "ML-KEM") {
-        if (!mlkemPrivateKey) {
-          throw new Error(
-            "ML-KEM private key is unavailable. Please recover your ML-KEM key first."
-          );
-        }
-
-        plaintext = await decryptMLKEM(
-          mlkemPrivateKey,
+          selectedPrivateKey,
           email.encrypted_package
         );
       } else {
-        throw new Error("Unsupported encryption method.");
+        plaintext = await decryptMLKEM(
+          selectedPrivateKey,
+          email.encrypted_package
+        );
       }
 
       const contents = JSON.parse(plaintext);
@@ -973,14 +1581,25 @@ function App() {
         ...previous,
         [messageId]: contents,
       }));
+
+      setInboxMessage("Email decrypted successfully.");
+
     } catch (error) {
-      setInboxMessage("Decryption failed: " + error.message);
+      if (error.name === "OperationError") {
+        setInboxMessage(
+          "Decryption failed. Incorrect password, corrupted backup, or mismatched private key."
+        );
+      } else {
+        setInboxMessage("Decryption failed: " + error.message);
+      }
     } finally {
       setDecryptingMessageId("");
     }
   };
 
   const handleLogout = () => {
+    sessionStorage.removeItem("secureEmailToken");
+
     // Clear authentication
     setUser(null);
     setToken("");
@@ -988,8 +1607,8 @@ function App() {
     setImapPassword("");
 
     // Clear private keys from application state
-    setPrivateKey(null);
-    setMlkemPrivateKey(null);
+    setRsaPrivateKeys({});
+    setMlkemPrivateKeys({});
 
     // Clear inbox and decrypted email contents
     setInboxMessages([]);
@@ -1005,6 +1624,10 @@ function App() {
     setDecryptingMessageId("");
     setDeletingMessageUid("");
   };
+
+  if (restoringSession) {
+    return <div className="auth-container">Restoring session...</div>;
+  }
 
   if (!user) {
     return (
@@ -1051,14 +1674,13 @@ function App() {
         <h2>Secure Email</h2>
         <button onClick={() => setActiveView("compose")}>+ Compose</button>
         <button onClick={() => setActiveView("inbox")}>Inbox</button>
-        <button onClick={() => setActiveView("sent")}>Sent</button>
+        <button onClick={() => {setActiveView("sent");handleLoadSent();}}>Sent</button>
         <button onClick={handleGenerateRSA}>Generate RSA Key</button>
         <button onClick={handleRecoverRSA}>Recover RSA Key</button>
         <button onClick={handleGenerateMLKEM}>Generate ML-KEM Key</button>
         <button onClick={handleRecoverMLKEM}>Recover ML-KEM Key</button>
-        <button onClick={handleCryptoTest}>
-          Test Encryption
-        </button>
+        <button onClick={() => setActiveView("evaluation")}>Performance Evaluation</button>
+        <button onClick={handleCryptoTest}>Test Encryption</button>
         <div className="sidebar-user">
           <p>{user.username}</p>
           <button onClick={handleLogout}>Logout</button>
@@ -1177,8 +1799,157 @@ function App() {
         {activeView === "sent" && (
           <>
             <h1>Sent</h1>
-            <p>Your sent emails will appear here.</p>
-            <p className="empty-state">No sent emails yet.</p>
+
+            {sentMessage && <p>{sentMessage}</p>}
+
+            {!sentMessage && sentEmails.length === 0 && (
+              <p className="empty-state">No sent emails yet.</p>
+            )}
+
+            {sentEmails.map((email) => (
+              <div className="email-item" key={email.email_id}>
+                <p><strong>To:</strong> {email.recipient}</p>
+
+                <p>
+                  <strong>Encryption:</strong> {email.crypto_config}
+                </p>
+
+                <p>
+                  <strong>Sent:</strong>{" "}
+                  {new Date(email.sent_at).toLocaleString()}
+                </p>
+
+                {email.attachments.length > 0 && (
+                  <div>
+                    <strong>Attachments:</strong>
+                    {email.attachments.map((attachment, index) => (
+                      <p key={index}>
+                        {attachment.filename} (
+                        {(attachment.file_size_bytes / 1024).toFixed(2)} KB)
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </>
+        )}
+
+        {activeView === "evaluation" && (
+          <>
+            <h1>Performance Evaluation</h1>
+
+            <p>
+              Compare RSA-2048 and ML-KEM-768 encryption performance.
+            </p>
+
+            <button
+              type="button"
+              onClick={handleRunEvaluation}
+              disabled={runningEvaluation}
+            >
+              {runningEvaluation ? "Evaluation Running..." : "Start Evaluation"}
+            </button>
+
+            {evaluationProgress && (
+              <p>{evaluationProgress}</p>
+            )}
+
+            <p>
+              Measured Results: {evaluationResults.length} / 80
+            </p>
+
+            {evaluationResults.length > 0 && (
+              <div className="evaluation-table-container">
+                <h2>Evaluation Summary</h2>
+
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Configuration</th>
+                      <th>Payload</th>
+                      <th>Metric</th>
+                      <th>Runs</th>
+                      <th>Mean (ms)</th>
+                      <th>Median (ms)</th>
+                      <th>Std. Dev. (ms)</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {evaluationSummary.map((item, index) => {
+                      const metrics = [
+                        ["Key Generation", item.keyGeneration],
+                        ["Encryption", item.encryption],
+                        ["Decryption", item.decryption],
+                        ["Total Processing", item.total],
+                        ["Processing Time", item.processingTime],
+                        ["Approx. Peak Memory (MB)", item.memory],
+                      ];
+
+                      if (item.configuration === "RSA") {
+                        metrics.push(
+                          ["Key Wrapping", item.keyWrapping],
+                          ["Key Recovery", item.keyRecovery]
+                        );
+                      } else {
+                        metrics.push(
+                          ["Key Encapsulation", item.keyEncapsulation],
+                          ["Key Decapsulation", item.keyDecapsulation],
+                          ["Encryption Key Derivation", item.encryptionKeyDerivation],
+                          ["Decryption Key Derivation", item.decryptionKeyDerivation],
+                        );
+                      }
+
+                      return metrics.map(([name, stats]) => (
+                        <tr key={`${index}-${name}`}>
+                          <td>{item.configuration}</td>
+                          <td>{item.payload}</td>
+                          <td>{name}</td>
+                          <td>{item.count}</td>
+                          <td>{stats.mean.toFixed(2)}</td>
+                          <td>{stats.median.toFixed(2)}</td>
+                          <td>{stats.stdDev.toFixed(2)}</td>
+                        </tr>
+                      ));
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {evaluationResults.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const headers = Object.keys(evaluationResults[0]);
+
+                  const csvRows = [
+                    headers.join(","),
+                    ...evaluationResults.map((result) =>
+                      headers.map((header) => {
+                        const value = result[header];
+                        return `"${String(value ?? "").replace(/"/g, '""')}"`;
+                      }).join(",")
+                    ),
+                  ];
+
+                  const csvContent = csvRows.join("\n");
+                  const blob = new Blob([csvContent], {
+                    type: "text/csv;charset=utf-8;",
+                  });
+
+                  const url = URL.createObjectURL(blob);
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = "fyp_performance_results.csv";
+                  link.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                Export Raw Results (CSV)
+              </button>
+            )}
           </>
         )}
 

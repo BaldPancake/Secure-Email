@@ -18,7 +18,52 @@ const toBase64 = (data) => {
 const fromBase64 = (value) =>
   Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
 
-async function encryptAES(key, plaintext, nonce) {
+const recordMetric = (callback, name, start) => {
+  if (typeof callback === "function") {
+    callback({ [name]: performance.now() - start });
+  }
+};
+
+// Measured RSA-2048 key generation
+export async function generateRSAKeyPairMeasured() {
+  const start = performance.now();
+
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: "RSA-OAEP",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["encrypt", "decrypt"]
+  );
+
+  return {
+    keyPair,
+    keyGenerationMs: performance.now() - start,
+  };
+}
+
+// Measured ML-KEM-768 key generation
+export async function generateMLKEMKeyPairMeasured() {
+  const start = performance.now();
+
+  const keyPair = await crypto.subtle.generateKey(
+    "ML-KEM-768",
+    true,
+    ["encapsulateBits", "decapsulateBits"]
+  );
+
+  return {
+    keyPair,
+    keyGenerationMs: performance.now() - start,
+  };
+}
+
+async function encryptAES(key, plaintext, nonce, onMetrics) {
+  const start = performance.now();
+
   const encrypted = await crypto.subtle.encrypt(
     {
       name: "AES-GCM",
@@ -29,10 +74,14 @@ async function encryptAES(key, plaintext, nonce) {
     encoder.encode(plaintext)
   );
 
+  recordMetric(onMetrics, "encryption_ms", start);
+
   return toBase64(encrypted);
 }
 
-async function decryptAES(key, ciphertext, nonce) {
+async function decryptAES(key, ciphertext, nonce, onMetrics) {
+  const start = performance.now();
+
   const decrypted = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
@@ -43,11 +92,17 @@ async function decryptAES(key, ciphertext, nonce) {
     fromBase64(ciphertext)
   );
 
+  recordMetric(onMetrics, "decryption_ms", start);
+
   return decoder.decode(decrypted);
 }
 
 // RSA-2048-OAEP + AES-256-GCM
-export async function encryptRSA(publicKeyBase64, plaintext) {
+export async function encryptRSA(publicKeyBase64, plaintext, onMetrics) {
+  const totalStart = performance.now();
+
+  let start = performance.now();
+
   const publicKey = await crypto.subtle.importKey(
     "spki",
     fromBase64(publicKeyBase64),
@@ -59,6 +114,10 @@ export async function encryptRSA(publicKeyBase64, plaintext) {
     ["encrypt"]
   );
 
+  recordMetric(onMetrics, "public_key_import_ms", start);
+
+  start = performance.now();
+
   const aesKey = await crypto.subtle.generateKey(
     { name: "AES-GCM", length: 256 },
     true,
@@ -67,29 +126,53 @@ export async function encryptRSA(publicKeyBase64, plaintext) {
 
   const rawAESKey = await crypto.subtle.exportKey("raw", aesKey);
 
+  recordMetric(onMetrics, "symmetric_key_setup_ms", start);
+
+  start = performance.now();
+
   const wrappedKey = await crypto.subtle.encrypt(
     { name: "RSA-OAEP" },
     publicKey,
     rawAESKey
   );
 
-  const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await encryptAES(aesKey, plaintext, nonce);
+  recordMetric(onMetrics, "key_wrapping_ms", start);
 
-  return {
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+
+  const ciphertext = await encryptAES(
+    aesKey,
+    plaintext,
+    nonce,
+    onMetrics
+  );
+
+  const result = {
     crypto_config: "RSA",
     wrapped_key: toBase64(wrappedKey),
     nonce: toBase64(nonce),
     ciphertext,
   };
+
+  recordMetric(onMetrics, "total_encryption_ms", totalStart);
+
+  return result;
 }
 
-export async function decryptRSA(privateKey, packageData) {
+export async function decryptRSA(privateKey, packageData, onMetrics) {
+  const totalStart = performance.now();
+
+  let start = performance.now();
+
   const rawAESKey = await crypto.subtle.decrypt(
     { name: "RSA-OAEP" },
     privateKey,
     fromBase64(packageData.wrapped_key)
   );
+
+  recordMetric(onMetrics, "key_recovery_ms", start);
+
+  start = performance.now();
 
   const aesKey = await crypto.subtle.importKey(
     "raw",
@@ -99,16 +182,26 @@ export async function decryptRSA(privateKey, packageData) {
     ["decrypt"]
   );
 
-  return decryptAES(
+  recordMetric(onMetrics, "symmetric_key_import_ms", start);
+
+  const plaintext = await decryptAES(
     aesKey,
     packageData.ciphertext,
-    fromBase64(packageData.nonce)
+    fromBase64(packageData.nonce),
+    onMetrics
   );
+
+  recordMetric(onMetrics, "total_decryption_ms", totalStart);
+
+  return plaintext;
 }
 
 // ML-KEM-768 + HKDF-SHA-256 + AES-256-GCM
+export async function encryptMLKEM(publicKeyBase64, plaintext, onMetrics) {
+  const totalStart = performance.now();
 
-export async function encryptMLKEM(publicKeyBase64, plaintext) {
+  let start = performance.now();
+
   const publicKey = await crypto.subtle.importKey(
     "raw-public",
     fromBase64(publicKeyBase64),
@@ -117,10 +210,18 @@ export async function encryptMLKEM(publicKeyBase64, plaintext) {
     ["encapsulateBits"]
   );
 
+  recordMetric(onMetrics, "public_key_import_ms", start);
+
+  start = performance.now();
+
   const { sharedKey, ciphertext: encapsulatedCiphertext } =
     await crypto.subtle.encapsulateBits("ML-KEM-768", publicKey);
 
+  recordMetric(onMetrics, "key_encapsulation_ms", start);
+
   const hkdfSalt = crypto.getRandomValues(new Uint8Array(16));
+
+  start = performance.now();
 
   const hkdfKey = await crypto.subtle.importKey(
     "raw",
@@ -143,25 +244,44 @@ export async function encryptMLKEM(publicKeyBase64, plaintext) {
     ["encrypt"]
   );
 
-  const nonce = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await encryptAES(aesKey, plaintext, nonce);
+  recordMetric(onMetrics, "encryption_key_derivation_ms", start);
 
-  return {
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+
+  const ciphertext = await encryptAES(
+    aesKey,
+    plaintext,
+    nonce,
+    onMetrics
+  );
+
+  const result = {
     crypto_config: "ML-KEM",
     encapsulated_key: toBase64(encapsulatedCiphertext),
     hkdf_salt: toBase64(hkdfSalt),
     nonce: toBase64(nonce),
     ciphertext,
   };
+
+  recordMetric(onMetrics, "total_encryption_ms", totalStart);
+
+  return result;
 }
 
+export async function decryptMLKEM(privateKey, packageData, onMetrics) {
+  const totalStart = performance.now();
 
-export async function decryptMLKEM(privateKey, packageData) {
+  let start = performance.now();
+
   const sharedKey = await crypto.subtle.decapsulateBits(
     "ML-KEM-768",
     privateKey,
     fromBase64(packageData.encapsulated_key)
   );
+
+  recordMetric(onMetrics, "key_decapsulation_ms", start);
+
+  start = performance.now();
 
   const hkdfKey = await crypto.subtle.importKey(
     "raw",
@@ -184,14 +304,19 @@ export async function decryptMLKEM(privateKey, packageData) {
     ["decrypt"]
   );
 
-  return decryptAES(
+  recordMetric(onMetrics, "decryption_key_derivation_ms", start);
+
+  const plaintext = await decryptAES(
     aesKey,
     packageData.ciphertext,
-    fromBase64(packageData.nonce)
+    fromBase64(packageData.nonce),
+    onMetrics
   );
+
+  recordMetric(onMetrics, "total_decryption_ms", totalStart);
+
+  return plaintext;
 }
-
-
 
 export async function testCryptoFunctions() {
   const message = "This is a test secure email from Alice to Bob.";

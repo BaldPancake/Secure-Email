@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import or_
 from pwdlib import PasswordHash
+from sqlalchemy import func
 
 from app.database import engine
 from app.database import SessionLocal
@@ -586,11 +587,52 @@ def send_email(
     }
 
 
+@app.get("/api/emails/sent")
+def get_sent_emails(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    sent_emails = (
+        db.query(EmailRecord, User)
+        .join(User, EmailRecord.recipient_id == User.user_id)
+        .filter(EmailRecord.sender_id == current_user.user_id)
+        .order_by(EmailRecord.sent_at.desc())
+        .all()
+    )
+
+    results = []
+
+    for email_record, recipient in sent_emails:
+        attachments = (
+            db.query(AttachmentMetadata)
+            .filter(
+                AttachmentMetadata.email_id == email_record.email_id
+            )
+            .all()
+        )
+
+        results.append({
+            "email_id": email_record.email_id,
+            "recipient": recipient.email,
+            "crypto_config": email_record.crypto_config,
+            "sent_at": email_record.sent_at,
+            "attachments": [
+                {
+                    "filename": attachment.filename,
+                    "file_size_bytes": attachment.file_size_bytes,
+                }
+                for attachment in attachments
+            ],
+        })
+
+    return results
+
 
 @app.post("/api/emails/inbox")
 def get_inbox(
     imap_password: str = Body(..., embed=True),
     current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
     if not imap_password:
         raise HTTPException(
@@ -664,12 +706,23 @@ def get_inbox(
                     except (json.JSONDecodeError, TypeError):
                         continue
 
+                    email_message_id = parsed.get("Message-ID")
+
+                    # Find the corresponding email record in MySQL
+                    email_record = db.query(EmailRecord).filter(
+                        EmailRecord.recipient_id == current_user.user_id,
+                        EmailRecord.mail_message_id == email_message_id,
+                    ).first()
+
                     fetched_messages.append({
                         "uid": uid,
-                        "message_id": parsed.get("Message-ID"),
+                        "message_id": email_message_id,
                         "sender": parsed.get("From"),
                         "date": parsed.get("Date"),
                         "encrypted_package": encrypted_package,
+                        "recipient_key_id": (
+                            email_record.recipient_key_id if email_record else None
+                        ),
                     })
 
                 messages = list(reversed(fetched_messages))
