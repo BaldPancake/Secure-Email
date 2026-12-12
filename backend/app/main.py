@@ -40,9 +40,16 @@ import json
 import ssl
 
 from email.message import EmailMessage
-from email.utils import make_msgid
 from email import message_from_bytes
 from email.policy import default
+from email.utils import (
+    make_msgid,
+    parsedate_to_datetime,
+    format_datetime,
+)
+
+import time
+import psutil
 
 password_hash = PasswordHash.recommended()
 security = HTTPBearer()
@@ -102,7 +109,11 @@ app = FastAPI(
 # Allow the React development server to communicate with FastAPI
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://192.168.56.1:5173",
+    "https://192.168.56.1:5173",],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -524,6 +535,8 @@ def send_email(
     )
 
     try:
+        start_time = time.perf_counter()
+
         with smtplib.SMTP(
             SMTP_HOST,
             SMTP_PORT,
@@ -535,11 +548,15 @@ def send_email(
                 to_addrs=[recipient.email],
             )
 
-            if refused:
-                raise HTTPException(
-                    status_code=502,
-                    detail="Mail server rejected the recipient."
-                )
+        email_delivery_time_ms = (
+            time.perf_counter() - start_time
+        ) * 1000
+
+        if refused:
+            raise HTTPException(
+                status_code=502,
+                detail="Mail server rejected the recipient."
+            )
 
     except HTTPException:
         raise
@@ -584,6 +601,7 @@ def send_email(
     return {
         "message": "Encrypted email sent successfully.",
         "message_id": message_id,
+        "email_delivery_time_ms": round(email_delivery_time_ms, 2),
     }
 
 
@@ -708,6 +726,15 @@ def get_inbox(
 
                     email_message_id = parsed.get("Message-ID")
 
+                    email_date = parsed.get("Date")
+
+                    if email_date:
+                        try:
+                            parsed_date = parsedate_to_datetime(email_date)
+                            email_date = parsed_date.isoformat()
+                        except (TypeError, ValueError, OverflowError):
+                            email_date = None
+
                     # Find the corresponding email record in MySQL
                     email_record = db.query(EmailRecord).filter(
                         EmailRecord.recipient_id == current_user.user_id,
@@ -718,7 +745,7 @@ def get_inbox(
                         "uid": uid,
                         "message_id": email_message_id,
                         "sender": parsed.get("From"),
-                        "date": parsed.get("Date"),
+                        "date": email_date,
                         "encrypted_package": encrypted_package,
                         "recipient_key_id": (
                             email_record.recipient_key_id if email_record else None
@@ -806,3 +833,11 @@ def delete_inbox_email(
             status_code=502,
             detail="Could not connect to the mail server."
         )
+
+@app.get("/api/evaluation/cpu")
+def get_cpu_usage():
+    cpu_usage = psutil.cpu_percent(interval=0.1)
+
+    return {
+        "cpu_usage_percent": cpu_usage
+    }

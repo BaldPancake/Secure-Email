@@ -56,6 +56,7 @@ class EncryptedEmailRequest(BaseModel):
 class EncryptedEmailResponse(BaseModel):
     message: str
     message_id: str
+    email_delivery_time_ms: float
 
 class AttachmentMetadataRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
