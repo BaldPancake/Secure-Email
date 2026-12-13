@@ -212,6 +212,29 @@ The backend must be configured with the correct mail server address and SMTP/IMA
 
 ## 9. Backend Configuration
 
+### Authentication Secret Key
+
+The backend uses an authentication secret key to sign and verify JWT tokens using the HS256 algorithm.
+
+Generate a random secret key using Python:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Copy the generated value into the `AUTH_SECRET_KEY` variable in the backend `.env` file.
+
+```env
+AUTH_SECRET_KEY=your_generated_secret_key
+```
+
+For security purposes:
+- Generate a separate secret key for each environment.
+- Keep the actual `.env` file private and do not upload it to GitHub.
+- Use `.env.example` as a template when setting up the project.
+- Keep the same secret key while the application is running. Changing it will invalidate existing JWT tokens signed with the previous key.
+
+
 Create a `.env` file in the backend directory and configure the following environment variables:
 
 ```env
