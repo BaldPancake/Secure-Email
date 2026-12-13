@@ -272,6 +272,8 @@ Navigate to the backend directory and activate the virtual environment.
 Run the FastAPI application:
 
 ```bash
+cd backend
+.\.venv\Scripts\Activate.ps1
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -288,7 +290,8 @@ Open another terminal and navigate to the frontend directory.
 Start the Vite development server:
 
 ```bash
-npm run dev
+cd frontend
+npm run dev -- --host 0.0.0.0
 ```
 
 Open the local URL displayed in the terminal to access the application.
