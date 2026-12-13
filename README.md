@@ -59,7 +59,7 @@ The project contains the following main components:
 ```text
 Secure-Email/
 ├── backend/
-│   ├── app/
+│   ├── app/schemas.py
 │   ├── certificates/
 │   ├── requirements.txt
 │   └── ...
@@ -70,9 +70,6 @@ Secure-Email/
 │   ├── package.json
 │   ├── package-lock.json
 │   └── ...
-│
-├── database/
-│   └── schema.sql
 │
 ├── README.md
 └── .gitignore
@@ -155,7 +152,7 @@ CREATE DATABASE secure_email_fyp;
 Import the database schema using:
 
 ```bash
-mysql -u secure_email_app -p secure_email_fyp < <path-to-schema.sql>
+mysql -u secure_email_app -p secure_email_fyp < backend\app\schemas.py
 ```
 
 The database contains the following main tables:
@@ -273,9 +270,3 @@ The evaluation considers:
 - The email domain and mail-server configuration are intended for the project environment rather than public email services.
 - Google Chrome is recommended for the demonstration and evaluation because browser compatibility issues were encountered with ML-KEM operations in Firefox.
 - The system requires a correctly configured MySQL database and accessible SMTP and IMAP services.
-
-## 13. Security Notice
-
-Do not commit passwords, authentication secrets, private keys, private-key backups or real user information to the public repository.
-
-Use environment variables for sensitive configuration values and provide placeholder values in an example configuration file where necessary.
