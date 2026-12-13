@@ -163,7 +163,54 @@ The database contains the following main tables:
 - `email_records`
 - `attachment_metadata`
 
-## 8. Backend Configuration
+## 8. Mail Server Configuration
+
+The system uses Postfix and Dovecot to provide SMTP and IMAP services for sending and receiving emails.
+
+### 8.1 Mail Server Environment
+
+The mail server is hosted on a separate Ubuntu virtual machine with the following configuration:
+
+| Component | Configuration |
+|---|---|
+| Operating System | Ubuntu 24.04 |
+| Mail Transfer Agent | Postfix |
+| Mail Access Service | Dovecot |
+| SMTP Port | 25 |
+| IMAP Port | 143 |
+| Mail Server Address | Configure according to your network environment |
+| Email Domain | securemail.test |
+
+### 8.2 Configuration Requirements
+
+Before running the system, ensure that:
+
+1. Postfix is installed and configured to handle outgoing and incoming email.
+2. Dovecot is installed and configured to provide IMAP access.
+3. The `securemail.test` domain is configured in the mail server.
+4. User mailboxes are created and accessible through Dovecot.
+5. SMTP and IMAP services are running and reachable from the application environment.
+6. The required mail server certificate is available to the backend for secure mail-server communication.
+
+### 8.3 Service Management
+
+Check the status of the mail services:
+
+```bash
+sudo systemctl status postfix
+sudo systemctl status dovecot
+```
+
+Start or restart the services when necessary:
+
+```bash
+sudo systemctl restart postfix
+sudo systemctl restart dovecot
+```
+
+The backend must be configured with the correct mail server address and SMTP/IMAP ports to communicate with these services.
+
+## 9. Backend Configuration
 
 Create a `.env` file in the backend directory and configure the following environment variables:
 
@@ -193,9 +240,9 @@ The backend also requires the mail server certificate at:
 backend/certificates/mail-securemail.crt
 ```
 
-## 9. Running the System
+## 10. Running the System
 
-### 9.1 Start the Backend
+### 10.1 Start the Backend
 
 Navigate to the backend directory and activate the virtual environment.
 
@@ -211,7 +258,7 @@ The backend API will be available at:
 http://127.0.0.1:8000
 ```
 
-### 9.2 Start the Frontend
+### 10.2 Start the Frontend
 
 Open another terminal and navigate to the frontend directory.
 
@@ -227,7 +274,7 @@ Ensure that the frontend API configuration points to the correct backend address
 
 For access from another device or virtual machine, configure the frontend and backend addresses according to the network environment.
 
-## 10. How to Use the System
+## 11. How to Use the System
 
 1. Open the application using a supported web browser.
 2. Register a user account or log in with an existing account.
@@ -239,7 +286,7 @@ For access from another device or virtual machine, configure the frontend and ba
 8. Use the key management functions to manage key versions and private-key backups.
 9. Access the evaluation section to review the performance results of the cryptographic configurations.
 
-## 11. Performance Evaluation
+## 12. Performance Evaluation
 
 The system evaluates the performance of the traditional and post-quantum cryptographic configurations in a controlled virtualized environment.
 
@@ -264,7 +311,7 @@ The evaluation considers:
 - Encrypted package size.
 - Email delivery time.
 
-## 12. Limitations
+## 13. Limitations
 
 - The system is developed as an academic prototype and is intended for a controlled demonstration environment.
 - The email domain and mail-server configuration are intended for the project environment rather than public email services.
